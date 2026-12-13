@@ -1,6 +1,21 @@
 from app.models.schemas import ChatRequest, ChatResponse
 from app.services.provider_router import ProviderRouter
 
+from app.core.exceptions import (
+    ProviderConnectionError,
+    ProviderTimeoutError,
+    ProviderRateLimitError,
+    ProviderUnavailableError
+)
+
+
+RETRYABLE_ERRORS = (
+    ProviderConnectionError,
+    ProviderTimeoutError,
+    ProviderRateLimitError,
+    ProviderUnavailableError
+)
+
 
 class LLMService:
 
@@ -9,12 +24,25 @@ class LLMService:
 
     async def generate(self, request: ChatRequest) -> ChatResponse:
 
-        provider, actual_model = self.router.resolve(request.model)
+        providers = self.router.resolve(request.model)
 
-        provider_request = request.model_copy(
-            update={"model": actual_model}
-        )
+        last_error = None
 
-        response = await provider.generate(provider_request)
+        for provider, actual_model in providers:
 
-        return response
+            provider_request = request.model_copy(
+                update={"model": actual_model}
+            )
+
+            try:
+                response = await provider.generate(provider_request)
+
+                return response
+
+            except RETRYABLE_ERRORS as error:
+                last_error = error
+                continue
+
+        raise ProviderUnavailableError(
+            "All configured LLM providers failed"
+        ) from last_error

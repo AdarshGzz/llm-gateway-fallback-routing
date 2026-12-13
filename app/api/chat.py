@@ -5,6 +5,13 @@ from app.core.provider_registry import create_provider_registry
 from app.services.provider_router import ProviderRouter
 from app.services.llm_service import LLMService
 
+from app.core.exceptions import (
+    ProviderUnavailableError,
+    ProviderInvalidRequestError,
+    ProviderAuthenticationError,
+    ProviderPermissionError
+)
+
 router = APIRouter()
 
 providers = create_provider_registry()
@@ -14,15 +21,39 @@ provider_router = ProviderRouter(providers)
 llm_service = LLMService(provider_router)
 
 
-@router.post("/chat/completions",response_model=ChatResponse)
-async def chat_completion(request:ChatRequest):
+@router.post("/chat/completions", response_model=ChatResponse)
+async def chat_completion(request: ChatRequest):
 
     try:
         response = await llm_service.generate(request)
         return response
 
+    except ProviderInvalidRequestError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        ) from error
+
+    except ProviderAuthenticationError as error:
+        raise HTTPException(
+            status_code=502,
+            detail="Upstream provider authentication failed"
+        ) from error
+
+    except ProviderPermissionError as error:
+        raise HTTPException(
+            status_code=502,
+            detail="Upstream provider access denied"
+        ) from error
+
+    except ProviderUnavailableError as error:
+        raise HTTPException(
+            status_code=503,
+            detail=str(error)
+        ) from error
+
     except ValueError as error:
         raise HTTPException(
             status_code=400,
-            detail = str(error)
+            detail=str(error)
         ) from error
