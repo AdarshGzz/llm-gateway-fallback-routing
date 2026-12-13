@@ -1,14 +1,35 @@
 ROUTING_CONFIG = {
     "general-chat": {
-        "provider": "mock",
-        "model": "mock-model"
+        "primary": {
+            "provider": "mock",
+            "model": "mock-model"
+        },
+        "fallbacks": [
+            {
+                "provider": "openai",
+                "model": "gpt-4o-mini"
+            },
+            {
+                "provider": "anthropic",
+                "model": "configured-claude-model"
+            },
+            {
+                "provider": "ollama",
+                "model": "llama3.2"
+            }
+        ]
     },
-    "openai-chat": {
-        "provider": "openai",
-        "model": "gpt-4o-mini"
-    },
+
     "local-chat": {
-        "provider": "ollama",
-        "model": "llama3.2"
+        "primary": {
+            "provider": "ollama",
+            "model": "llama3.2"
+        },
+        "fallbacks": [
+            {
+                "provider": "mock",
+                "model": "mock-model"
+            }
+        ]
     }
 }

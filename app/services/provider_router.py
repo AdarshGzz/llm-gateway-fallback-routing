@@ -1,8 +1,10 @@
 from app.core.routing_config import ROUTING_CONFIG
 from app.providers.base import BaseLLMProvider
 
+
 class ProviderRouter:
-    def __init__(self, providers:dict[str,BaseLLMProvider]):
+
+    def __init__(self, providers: dict[str, BaseLLMProvider]):
         self.providers = providers
 
     def resolve(self, logical_model: str):
@@ -14,14 +16,32 @@ class ProviderRouter:
                 f"Unknown logical model: {logical_model}"
             )
 
-        provider_name = route["provider"]
-        actual_model = route["model"]
-        
-        provider = self.providers.get(provider_name)
+        # Primary provider followed by configured fallbacks
+        candidates = [
+            route["primary"],
+            *route.get("fallbacks", [])
+        ]
 
-        if provider is None:
-            raise ValueError(
-                f"Provider '{provider_name}' is not registered"
+        resolved_providers = []
+
+        for candidate in candidates:
+
+            provider_name = candidate["provider"]
+            actual_model = candidate["model"]
+
+            provider = self.providers.get(provider_name)
+
+            # Skip providers that are not registered
+            if provider is None:
+                continue
+
+            resolved_providers.append(
+                (provider, actual_model)
             )
 
-        return provider, actual_model
+        if not resolved_providers:
+            raise ValueError(
+                f"No registered providers for model: {logical_model}"
+            )
+
+        return resolved_providers

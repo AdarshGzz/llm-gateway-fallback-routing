@@ -1,0 +1,46 @@
+class ProviderError(Exception):
+    """Base exception for all LLM provider errors."""
+
+    pass
+
+
+class ProviderConnectionError(ProviderError):
+    """Raised when a provider cannot be reached."""
+
+    pass
+
+
+class ProviderTimeoutError(ProviderError):
+    """Raised when a provider request times out."""
+
+    pass
+
+
+class ProviderRateLimitError(ProviderError):
+    """Raised when a provider returns HTTP 429."""
+
+    pass
+
+
+class ProviderUnavailableError(ProviderError):
+    """Raised when a provider is temporarily unavailable."""
+
+    pass
+
+
+class ProviderInvalidRequestError(ProviderError):
+    """Raised when a provider rejects an invalid request."""
+
+    pass
+
+
+class ProviderAuthenticationError(ProviderError):
+    """Raised when provider authentication fails."""
+
+    pass
+
+
+class ProviderPermissionError(ProviderError):
+    """Raised when provider access is denied."""
+
+    pass

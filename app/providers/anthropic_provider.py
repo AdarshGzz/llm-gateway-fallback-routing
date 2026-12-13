@@ -1,18 +1,47 @@
-import os 
+import os
+
 from dotenv import load_dotenv
-from anthropic import AsyncAnthropic
+
+from anthropic import (
+    AsyncAnthropic,
+    APIConnectionError,
+    APITimeoutError,
+    RateLimitError,
+    InternalServerError,
+    BadRequestError,
+    AuthenticationError,
+    PermissionDeniedError,
+    APIStatusError
+)
 
 from app.providers.base import BaseLLMProvider
-from app.models.schemas import ChatRequest,ChatResponse,TokenUsage
+from app.models.schemas import ChatRequest, ChatResponse, TokenUsage
+
+from app.core.exceptions import (
+    ProviderError,
+    ProviderConnectionError,
+    ProviderTimeoutError,
+    ProviderRateLimitError,
+    ProviderUnavailableError,
+    ProviderInvalidRequestError,
+    ProviderAuthenticationError,
+    ProviderPermissionError
+)
+
 
 load_dotenv()
 
+
 class AnthropicProvider(BaseLLMProvider):
+
     def __init__(self):
+
         api_key = os.getenv("ANTHROPIC_API_KEY")
 
         if not api_key:
-            raise ValueError("ANTHROPIC_API_KEY is not configured")
+            raise ValueError(
+                "ANTHROPIC_API_KEY is not configured"
+            )
 
         self.client = AsyncAnthropic(
             api_key=api_key,
@@ -20,12 +49,15 @@ class AnthropicProvider(BaseLLMProvider):
             timeout=30.0
         )
 
-    async def generate(self, request:ChatRequest)-> ChatResponse:
+    async def generate(self, request: ChatRequest) -> ChatResponse:
+
         system_message = []
         messages = []
 
+        # Separate system instructions from conversation messages
         for message in request.messages:
-            if message.role =="system":
+
+            if message.role == "system":
                 system_message.append(message.content)
 
             else:
@@ -34,7 +66,7 @@ class AnthropicProvider(BaseLLMProvider):
         system_prompt = "\n".join(system_message)
 
         if not messages:
-            raise ValueError(
+            raise ProviderInvalidRequestError(
                 "Anthropic requires at least one conversation message"
             )
 
@@ -47,8 +79,73 @@ class AnthropicProvider(BaseLLMProvider):
         if system_prompt:
             params["system"] = system_prompt
 
-        response = await self.client.messages.create(**params)
+        # Send request to Anthropic
+        try:
+            response = await self.client.messages.create(**params)
 
+        # Handle timeout errors
+        except APITimeoutError as error:
+            raise ProviderTimeoutError(
+                "Anthropic provider request timed out"
+            ) from error
+
+        # Handle connection errors
+        except APIConnectionError as error:
+            raise ProviderConnectionError(
+                "Unable to connect to Anthropic provider"
+            ) from error
+
+        # Handle rate limiting
+        except RateLimitError as error:
+            raise ProviderRateLimitError(
+                "Anthropic provider rate limit exceeded"
+            ) from error
+
+        # Handle provider server errors
+        except InternalServerError as error:
+            raise ProviderUnavailableError(
+                f"Anthropic provider unavailable: HTTP {error.status_code}"
+            ) from error
+
+        # Handle invalid requests
+        except BadRequestError as error:
+            raise ProviderInvalidRequestError(
+                "Anthropic rejected invalid request: HTTP 400"
+            ) from error
+
+        # Handle authentication failures
+        except AuthenticationError as error:
+            raise ProviderAuthenticationError(
+                "Anthropic authentication failed: HTTP 401"
+            ) from error
+
+        # Handle permission failures
+        except PermissionDeniedError as error:
+            raise ProviderPermissionError(
+                "Anthropic permission denied: HTTP 403"
+            ) from error
+
+        # Handle remaining API status errors
+        except APIStatusError as error:
+
+            status_code = error.status_code
+
+            if status_code == 422:
+                raise ProviderInvalidRequestError(
+                    "Anthropic rejected invalid request: HTTP 422"
+                ) from error
+
+            elif status_code in (500, 502, 503, 504):
+                raise ProviderUnavailableError(
+                    f"Anthropic provider unavailable: HTTP {status_code}"
+                ) from error
+
+            else:
+                raise ProviderError(
+                    f"Unexpected Anthropic HTTP error: {status_code}"
+                ) from error
+
+        # Extract text from Anthropic response
         content = "".join(
             block.text
             for block in response.content
@@ -56,8 +153,11 @@ class AnthropicProvider(BaseLLMProvider):
         )
 
         if not content:
-            raise ValueError("Anthropic returned no text content")
+            raise ValueError(
+                "Anthropic returned no text content"
+            )
 
+        # Convert Anthropic response into gateway format
         return ChatResponse(
             provider="anthropic",
             model=response.model,
