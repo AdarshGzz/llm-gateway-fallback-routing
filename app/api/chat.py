@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from app.models.schemas import ChatRequest,ChatResponse,TokenUsage
 
 from app.core.provider_registry import create_provider_registry
@@ -22,10 +22,13 @@ llm_service = LLMService(provider_router)
 
 
 @router.post("/chat/completions", response_model=ChatResponse)
-async def chat_completion(request: ChatRequest):
+async def chat_completion(request: ChatRequest, http_request: Request):
 
     try:
-        response = await llm_service.generate(request)
+        response = await llm_service.generate(
+            request,
+            request_id=http_request.state.request_id
+        )
         return response
 
     except ProviderInvalidRequestError as error:
