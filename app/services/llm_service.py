@@ -1,3 +1,5 @@
+import os
+import math
 import logging
 import time
 from app.models.schemas import ChatRequest, ChatResponse
@@ -24,7 +26,23 @@ logger = logging.getLogger(__name__)
 class LLMService:
 
     def __init__(self, router: ProviderRouter):
+
         self.router = router
+
+        try:
+            timeout = float(os.getenv("GATEWAY_TIMEOUT", "30"))
+
+            if not math.isfinite(timeout) or not 0 < timeout <= 300:
+                raise ValueError(
+                    "GATEWAY_TIMEOUT must be between 0 and 300 seconds"
+                )
+
+        except ValueError as error:
+            raise ValueError(
+                "Invalid GATEWAY_TIMEOUT configuration"
+            ) from error
+
+        self.gateway_timeout = timeout
 
     async def generate(self,request: ChatRequest, request_id: str | None = None) -> ChatResponse:
         providers = self.router.resolve(request.model)
@@ -42,11 +60,13 @@ class LLMService:
             )
             
             logger.info(
-                "provider_attempt request_id=%s provider=%s model=%s attempt=%d",
-                request_id,
-                provider_name,
-                actual_model,
-                attempt
+                "provider_attempt",
+                extra={
+                    "request_id": request_id,
+                    "provider": provider_name,
+                    "model": actual_model,
+                    "attempt": attempt
+                }
             )
 
             start_time = time.perf_counter()
@@ -59,11 +79,13 @@ class LLMService:
                 ) * 1000
 
                 logger.info(
-                    "provider_success request_id=%s provider=%s attempt=%d latency_ms=%.2f",
-                    request_id,
-                    provider_name,
-                    attempt,
-                    latency_ms
+                    "provider_success",
+                    extra={
+                        "request_id": request_id,
+                        "provider": provider_name,
+                        "attempt": attempt,
+                        "latency_ms": round(latency_ms, 2)
+                    }
                 )
 
                 return response
@@ -75,22 +97,27 @@ class LLMService:
                 ) * 1000
 
                 logger.warning(
-                    "provider_failed request_id=%s provider=%s attempt=%d error_type=%s latency_ms=%.2f",
-                    request_id,
-                    provider_name,
-                    attempt,
-                    type(error).__name__,
-                    latency_ms
+                    "provider_failed",
+                    extra={
+                        "request_id": request_id,
+                        "provider": provider_name,
+                        "attempt": attempt,
+                        "error_type": type(error).__name__,
+                        "latency_ms": round(latency_ms, 2)
+                    }
                 )
+
 
                 last_error = error
                 continue
 
         logger.error(
-            "all_providers_failed request_id=%s logical_model=%s attempts=%d",
-            request_id,
-            request.model,
-            len(providers)
+            "all_providers_failed",
+            extra={
+                "request_id": request_id,
+                "logical_model": request.model,
+                "attempts": len(providers)
+            }
         )
 
         raise ProviderUnavailableError(

@@ -42,11 +42,24 @@ class AnthropicProvider(BaseLLMProvider):
             raise ValueError(
                 "ANTHROPIC_API_KEY is not configured"
             )
+            
+        try:
+            timeout = float(os.getenv("ANTHROPIC_TIMEOUT", "20"))
+
+            if not 0 < timeout <= 300:
+                raise ValueError(
+                    "ANTHROPIC_TIMEOUT must be between 0 and 300 seconds"
+                )
+
+        except ValueError as error:
+            raise ValueError(
+                "Invalid ANTHROPIC_TIMEOUT configuration"
+            ) from error
 
         self.client = AsyncAnthropic(
             api_key=api_key,
             max_retries=0,
-            timeout=30.0
+            timeout=timeout
         )
 
     async def generate(self, request: ChatRequest) -> ChatResponse:

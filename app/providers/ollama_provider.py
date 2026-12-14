@@ -29,10 +29,23 @@ class OllamaProvider(BaseLLMProvider):
             "OLLAMA_BASE_URL",
             "http://localhost:11434"
         )
+        
+        try:
+            timeout = float(os.getenv("OLLAMA_TIMEOUT", "10"))
+
+            if not 0 < timeout <= 300:
+                raise ValueError(
+                    "OLLAMA_TIMEOUT must be between 0 and 300 seconds"
+                )
+
+        except ValueError as error:
+            raise ValueError(
+                "Invalid OLLAMA_TIMEOUT configuration"
+            ) from error
 
         self.client = httpx.AsyncClient(
             base_url=base_url,
-            timeout=30.0
+            timeout=timeout
         )
 
     async def generate(self, request: ChatRequest) -> ChatResponse:

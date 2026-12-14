@@ -43,10 +43,25 @@ class OpenAIProvider(BaseLLMProvider):
                 "OPENAI_API_KEY is not configured"
             )
 
+        # Read and validate timeout configuration
+        try:
+            timeout = float(os.getenv("OPENAI_TIMEOUT", "15"))
+
+            if not 0 < timeout <= 300:
+                raise ValueError(
+                    "OPENAI_TIMEOUT must be between 0 and 300 seconds"
+                )
+
+        except ValueError as error:
+            raise ValueError(
+                "Invalid OPENAI_TIMEOUT configuration"
+            ) from error
+
+        # Initialize asynchronous OpenAI client
         self.client = AsyncOpenAI(
             api_key=api_key,
             max_retries=0,
-            timeout=30.0
+            timeout=timeout
         )
 
     async def generate(self, request: ChatRequest) -> ChatResponse:
@@ -100,7 +115,6 @@ class OpenAIProvider(BaseLLMProvider):
             raise ProviderAuthenticationError(
                 "OpenAI authentication failed: HTTP 401"
             ) from error
-
 
         # Handle permission failures
         except PermissionDeniedError as error:
