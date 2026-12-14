@@ -26,7 +26,9 @@ class JSONFormatter(logging.Formatter):
             "error_type",
             "latency_ms",
             "logical_model",
-            "attempts"
+            "attempts",
+            "retry_number",
+            "delay_seconds"
         )
 
         for field in structured_fields:

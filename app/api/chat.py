@@ -6,6 +6,7 @@ from app.services.provider_router import ProviderRouter
 from app.services.llm_service import LLMService
 
 from app.core.exceptions import (
+    ProviderTimeoutError,
     ProviderUnavailableError,
     ProviderInvalidRequestError,
     ProviderAuthenticationError,
@@ -59,4 +60,10 @@ async def chat_completion(request: ChatRequest, http_request: Request):
         raise HTTPException(
             status_code=400,
             detail=str(error)
+        ) from error
+        
+    except ProviderTimeoutError as error:
+        raise HTTPException(
+            status_code=504,
+            detail="Gateway request deadline exceeded"
         ) from error
