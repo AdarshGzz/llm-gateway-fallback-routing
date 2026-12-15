@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Depends
 from app.models.schemas import ChatRequest,ChatResponse,TokenUsage
 
 from app.core.provider_registry import create_provider_registry
@@ -13,6 +13,9 @@ from app.core.exceptions import (
     ProviderPermissionError
 )
 
+from app.core.auth import get_authenticated_team
+from app.models.team_schemas import Team
+
 router = APIRouter()
 
 providers = create_provider_registry()
@@ -23,7 +26,11 @@ llm_service = LLMService(provider_router)
 
 
 @router.post("/chat/completions", response_model=ChatResponse)
-async def chat_completion(request: ChatRequest, http_request: Request):
+async def chat_completion(
+    request: ChatRequest,
+    http_request: Request,
+    team: Team = Depends(get_authenticated_team)
+):
 
     try:
         response = await llm_service.generate(
