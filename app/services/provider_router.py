@@ -4,7 +4,10 @@ from app.providers.base import BaseLLMProvider
 
 class ProviderRouter:
 
-    def __init__(self, providers: dict[str, BaseLLMProvider]):
+    def __init__(
+        self,
+        providers: dict[str, BaseLLMProvider]
+    ):
         self.providers = providers
 
     def resolve(self, logical_model: str):
@@ -31,12 +34,16 @@ class ProviderRouter:
 
             provider = self.providers.get(provider_name)
 
-            # Skip providers that are not registered
+            # Skip unregistered providers
             if provider is None:
                 continue
 
             resolved_providers.append(
-                (provider, actual_model)
+                (
+                    provider_name,
+                    provider,
+                    actual_model
+                )
             )
 
         if not resolved_providers:

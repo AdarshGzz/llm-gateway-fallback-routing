@@ -25,8 +25,8 @@ async def test_gateway_deadline():
     router = MagicMock()
 
     router.resolve.return_value = [
-        (primary, "primary-model"),
-        (fallback, "fallback-model")
+        ("primary", primary, "primary-model"),
+        ("fallback", fallback, "fallback-model")
     ]
 
     service = LLMService(router)

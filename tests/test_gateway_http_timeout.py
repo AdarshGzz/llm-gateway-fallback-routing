@@ -18,8 +18,9 @@ def test_gateway_http_timeout():
     primary.generate = AsyncMock(side_effect=slow_generate)
 
     router = MagicMock()
+    
     router.resolve.return_value = [
-        (primary, "slow-model")
+        ("primary", primary, "primary-model")
     ]
 
     service = LLMService(router)

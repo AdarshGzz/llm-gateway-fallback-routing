@@ -4,6 +4,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 from app.services.llm_service import LLMService
+
 from app.models.schemas import (
     ChatRequest,
     ChatMessage,
@@ -50,6 +51,26 @@ def create_response(
     )
 
 
+# Helper function to create service with stable provider names
+def create_service(primary, fallback):
+
+    router = MagicMock()
+
+    router.resolve.return_value = [
+        ("primary", primary, "primary-model"),
+        ("fallback", fallback, "fallback-model")
+    ]
+
+    service = LLMService(router)
+
+    # Explicit retry configuration for these tests
+    service.max_retries = 2
+    service.retry_base_delay = 0.2
+    service.retry_max_delay = 2.0
+
+    return service
+
+
 # Test 1: Primary succeeds after two retries
 async def test_retry_success():
 
@@ -69,14 +90,7 @@ async def test_retry_success():
     fallback = MagicMock()
     fallback.generate = AsyncMock()
 
-    router = MagicMock()
-
-    router.resolve.return_value = [
-        (primary, "primary-model"),
-        (fallback, "fallback-model")
-    ]
-
-    service = LLMService(router)
+    service = create_service(primary, fallback)
 
     response = await service.generate(
         create_request("Test retry success"),
@@ -113,14 +127,7 @@ async def test_retry_exhaustion_fallback():
         )
     )
 
-    router = MagicMock()
-
-    router.resolve.return_value = [
-        (primary, "primary-model"),
-        (fallback, "fallback-model")
-    ]
-
-    service = LLMService(router)
+    service = create_service(primary, fallback)
 
     response = await service.generate(
         create_request("Test retry exhaustion"),
@@ -133,9 +140,17 @@ async def test_retry_exhaustion_fallback():
     assert primary.generate.await_count == 3
     assert fallback.generate.await_count == 1
 
+    # One circuit failure after three failed attempts
+    primary_breaker = service.circuit_registry.get_breaker(
+        "primary"
+    )
+
+    assert primary_breaker.failure_count == 1
+
     print("Test 2: Retry exhaustion -> Fallback success: PASS")
     print("Primary attempts:", primary.generate.await_count)
     print("Fallback attempts:", fallback.generate.await_count)
+    print("Circuit failure count:", primary_breaker.failure_count)
 
 
 # Test 3: Non-retryable errors stop execution
@@ -152,14 +167,7 @@ async def test_non_retryable_error():
     fallback = MagicMock()
     fallback.generate = AsyncMock()
 
-    router = MagicMock()
-
-    router.resolve.return_value = [
-        (primary, "primary-model"),
-        (fallback, "fallback-model")
-    ]
-
-    service = LLMService(router)
+    service = create_service(primary, fallback)
 
     try:
         await service.generate(
@@ -171,6 +179,13 @@ async def test_non_retryable_error():
 
         assert primary.generate.await_count == 1
         fallback.generate.assert_not_awaited()
+
+        # Invalid requests must not increase circuit failures
+        primary_breaker = service.circuit_registry.get_breaker(
+            "primary"
+        )
+
+        assert primary_breaker.failure_count == 0
 
         print(
             "Test 3: Non-retryable error stops retries "
@@ -197,16 +212,9 @@ async def test_deadline_during_retries():
     fallback = MagicMock()
     fallback.generate = AsyncMock()
 
-    router = MagicMock()
+    service = create_service(primary, fallback)
 
-    router.resolve.return_value = [
-        (primary, "primary-model"),
-        (fallback, "fallback-model")
-    ]
-
-    service = LLMService(router)
-
-    # Override timeout for testing only
+    # Override timeout for this test only
     service.gateway_timeout = 0.3
 
     request = create_request(
@@ -236,7 +244,7 @@ async def test_deadline_during_retries():
         # Initial attempt + first retry
         assert primary.generate.await_count == 2
 
-        # Deadline should prevent fallback
+        # Deadline prevents fallback
         fallback.generate.assert_not_awaited()
 
         print(
