@@ -44,3 +44,8 @@ class ProviderPermissionError(ProviderError):
     """Raised when provider access is denied."""
 
     pass
+
+
+class RateLimiterUnavailableError(Exception):
+    """Raised when Redis rate limiting is unavailable."""
+    pass

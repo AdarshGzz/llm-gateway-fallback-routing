@@ -16,6 +16,8 @@ from app.core.exceptions import (
 from app.core.auth import get_authenticated_team
 from app.models.team_schemas import Team
 
+from app.core.rate_limit_dependency import enforce_rate_limit
+
 router = APIRouter()
 
 providers = create_provider_registry()
@@ -29,7 +31,7 @@ llm_service = LLMService(provider_router)
 async def chat_completion(
     request: ChatRequest,
     http_request: Request,
-    team: Team = Depends(get_authenticated_team)
+    team: Team = Depends(enforce_rate_limit)
 ):
 
     try:

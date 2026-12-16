@@ -6,6 +6,9 @@ from app.api.provider_health import router as health_router
 
 from app.observability.json_formatter import JSONFormatter
 
+from contextlib import asynccontextmanager
+from app.core.rate_limit_dependency import redis_client
+
 # Create console handler
 console_handler = logging.StreamHandler()
 
@@ -22,11 +25,26 @@ app_logger.addHandler(console_handler)
 # Prevent duplicate log messages
 app_logger.propagate = False
 
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Application startup
+    yield
+
+    # Application shutdown
+    await redis_client.aclose()
+
 app = FastAPI(
-    title = "LLM Gateway",
-    description = "Multi-provider LLM Gateway with Fallback Routing",
-    version= "1.0.0"
+    title="LLM Gateway",
+    description="Multi-provider LLM Gateway with Fallback Routing",
+    version="1.0.0",
+    lifespan=lifespan
 )
+
+@app.on_event("shutdown")
+async def shutdown_redis():
+    await redis_client.aclose()
 
 
 app.include_router(chat_router, prefix="/v1")
