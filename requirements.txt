@@ -7,5 +7,5 @@ python-dotenv
 anthropic
 httpx
 redis
-sqlalchemy
+sqlalchemy[asyncio]
 asyncpg
