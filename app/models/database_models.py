@@ -38,7 +38,7 @@ class TeamDB(Base):
     )
 
     monthly_budget_usd: Mapped[Decimal] = mapped_column(
-        Numeric(12, 6),
+        Numeric(18, 8),
         nullable=False
     )
 
@@ -170,18 +170,18 @@ class BudgetPeriodDB(Base):
     )
 
     budget_usd: Mapped[Decimal] = mapped_column(
-        Numeric(12, 6),
+        Numeric(18, 8),
         nullable=False
     )
 
     spent_usd: Mapped[Decimal] = mapped_column(
-        Numeric(12, 6),
+        Numeric(18, 8),
         default=Decimal("0"),
         nullable=False
     )
 
     reserved_usd: Mapped[Decimal] = mapped_column(
-        Numeric(12, 6),
+        Numeric(18, 8),
         default=Decimal("0"),
         nullable=False
     )

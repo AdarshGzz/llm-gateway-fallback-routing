@@ -5,7 +5,9 @@ import logging
 import time
 
 from app.models.schemas import ChatRequest, ChatResponse
+
 from app.services.provider_router import ProviderRouter
+
 from app.core.retry_policy import calculate_backoff
 from app.core.circuit_registry import CircuitBreakerRegistry
 
@@ -13,7 +15,15 @@ from app.core.exceptions import (
     ProviderConnectionError,
     ProviderTimeoutError,
     ProviderRateLimitError,
-    ProviderUnavailableError
+    ProviderUnavailableError,
+)
+
+from app.observability.metrics import (
+    PROVIDER_ATTEMPTS,
+    PROVIDER_ERRORS,
+    GATEWAY_RETRIES,
+    GATEWAY_FALLBACKS,
+    CIRCUIT_STATE,
 )
 
 
@@ -21,9 +31,8 @@ RETRYABLE_ERRORS = (
     ProviderConnectionError,
     ProviderTimeoutError,
     ProviderRateLimitError,
-    ProviderUnavailableError
+    ProviderUnavailableError,
 )
-
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +42,7 @@ class LLMService:
     def __init__(
         self,
         router: ProviderRouter,
-        circuit_registry: CircuitBreakerRegistry | None = None
+        circuit_registry: CircuitBreakerRegistry | None = None,
     ):
 
         self.router = router
@@ -111,33 +120,77 @@ class LLMService:
         self.retry_base_delay = retry_base_delay
         self.retry_max_delay = retry_max_delay
 
+    # --------------------------------------------------
+    # Update Prometheus circuit-state gauge
+    # --------------------------------------------------
+
+    @staticmethod
+    def record_circuit_state(provider_name, circuit_breaker):
+
+        state_values = {
+            "closed": 0,
+            "half_open": 1,
+            "open": 2,
+        }
+
+        state = circuit_breaker.state.value
+
+        CIRCUIT_STATE.labels(
+            provider=provider_name
+        ).set(
+            state_values[state]
+        )
+
+    # --------------------------------------------------
+    # Generate LLM response
+    # --------------------------------------------------
+
     async def generate(
         self,
         request: ChatRequest,
-        request_id: str | None = None
+        request_id: str | None = None,
     ) -> ChatResponse:
 
         try:
-            # Enforce the overall gateway deadline
             async with asyncio.timeout(self.gateway_timeout):
 
                 providers = self.router.resolve(request.model)
 
                 last_error = None
 
-                # Iterate through primary and fallback providers
-                for attempt, (provider_name, provider, actual_model) in enumerate(
-                    providers,
-                    start=1
-                ):
+                # Track whether execution is moving between providers
+                previous_provider = None
 
-                    # Retrieve shared circuit breaker
-                    circuit_breaker = self.circuit_registry.get_breaker(
-                        provider_name
+                for attempt, (
+                    provider_name,
+                    provider,
+                    actual_model,
+                ) in enumerate(providers, start=1):
+
+                    # Record fallback transition when moving providers
+                    if previous_provider is not None:
+
+                        GATEWAY_FALLBACKS.labels(
+                            provider=previous_provider
+                        ).inc()
+
+                    previous_provider = provider_name
+
+                    circuit_breaker = (
+                        self.circuit_registry.get_breaker(
+                            provider_name
+                        )
                     )
 
-                    # Check circuit permission
-                    admission = await circuit_breaker.acquire_permission()
+                    admission = (
+                        await circuit_breaker.acquire_permission()
+                    )
+
+                    # Record current circuit state
+                    self.record_circuit_state(
+                        provider_name,
+                        circuit_breaker,
+                    )
 
                     if admission is None:
 
@@ -146,8 +199,8 @@ class LLMService:
                             extra={
                                 "request_id": request_id,
                                 "provider": provider_name,
-                                "attempt": attempt
-                            }
+                                "attempt": attempt,
+                            },
                         )
 
                         continue
@@ -157,7 +210,6 @@ class LLMService:
                     )
 
                     try:
-                        # Initial attempt + configured retries
                         for retry_number in range(
                             self.max_retries + 1
                         ):
@@ -169,9 +221,15 @@ class LLMService:
                                     "provider": provider_name,
                                     "model": actual_model,
                                     "attempt": attempt,
-                                    "retry_number": retry_number
-                                }
+                                    "retry_number": retry_number,
+                                },
                             )
+
+                            # Count actual provider execution attempts
+                            PROVIDER_ATTEMPTS.labels(
+                                provider=provider_name,
+                                model=actual_model,
+                            ).inc()
 
                             start_time = time.perf_counter()
 
@@ -184,9 +242,13 @@ class LLMService:
                                     time.perf_counter() - start_time
                                 ) * 1000
 
-                                # Record successful circuit execution
                                 await circuit_breaker.complete_success(
                                     admission
+                                )
+
+                                self.record_circuit_state(
+                                    provider_name,
+                                    circuit_breaker,
                                 )
 
                                 logger.info(
@@ -196,13 +258,20 @@ class LLMService:
                                         "provider": provider_name,
                                         "attempt": attempt,
                                         "retry_number": retry_number,
-                                        "latency_ms": round(latency_ms, 2)
-                                    }
+                                        "latency_ms": round(
+                                            latency_ms, 2
+                                        ),
+                                    },
                                 )
 
                                 return response
 
                             except RETRYABLE_ERRORS as error:
+
+                                PROVIDER_ERRORS.labels(
+                                    provider=provider_name,
+                                    error_type=type(error).__name__,
+                                ).inc()
 
                                 latency_ms = (
                                     time.perf_counter() - start_time
@@ -218,19 +287,19 @@ class LLMService:
                                         "attempt": attempt,
                                         "retry_number": retry_number,
                                         "error_type": type(error).__name__,
-                                        "latency_ms": round(latency_ms, 2)
-                                    }
+                                        "latency_ms": round(
+                                            latency_ms, 2
+                                        ),
+                                    },
                                 )
 
-                                # Stop retrying this provider
                                 if retry_number >= self.max_retries:
                                     break
 
-                                # Calculate exponential backoff
                                 delay = calculate_backoff(
                                     retry_number + 1,
                                     self.retry_base_delay,
-                                    self.retry_max_delay
+                                    self.retry_max_delay,
                                 )
 
                                 logger.info(
@@ -240,16 +309,24 @@ class LLMService:
                                         "provider": provider_name,
                                         "attempt": attempt,
                                         "retry_number": retry_number + 1,
-                                        "delay_seconds": delay
-                                    }
+                                        "delay_seconds": delay,
+                                    },
                                 )
 
-                                # Gateway deadline also applies here
+                                GATEWAY_RETRIES.labels(
+                                    provider=provider_name
+                                ).inc()
+
                                 await asyncio.sleep(delay)
 
-                        # Record ONE failure after retries are exhausted
+                        # One circuit failure after retries exhausted
                         await circuit_breaker.complete_failure(
                             admission
+                        )
+
+                        self.record_circuit_state(
+                            provider_name,
+                            circuit_breaker,
                         )
 
                         logger.warning(
@@ -263,29 +340,36 @@ class LLMService:
                                     if last_error else None
                                 ),
                                 "circuit_state": circuit_breaker.state.value,
-                                "failure_count": circuit_breaker.failure_count
-                            }
+                                "failure_count": circuit_breaker.failure_count,
+                            },
                         )
 
-                    # Gateway deadline or external task cancellation
                     except asyncio.CancelledError:
 
                         await asyncio.shield(
                             circuit_breaker.cancel_probe(admission)
                         )
 
+                        self.record_circuit_state(
+                            provider_name,
+                            circuit_breaker,
+                        )
+
                         raise
 
-                    # Unexpected or non-retryable provider error
                     except Exception:
 
                         await circuit_breaker.cancel_probe(
                             admission
                         )
 
+                        self.record_circuit_state(
+                            provider_name,
+                            circuit_breaker,
+                        )
+
                         raise
 
-                    # Move to next provider after retries are exhausted
                     if attempt < len(providers):
 
                         logger.info(
@@ -297,25 +381,23 @@ class LLMService:
                                 "error_type": (
                                     type(last_error).__name__
                                     if last_error else None
-                                )
-                            }
+                                ),
+                            },
                         )
 
-                # Every configured provider failed or was skipped
                 logger.error(
                     "all_providers_failed",
                     extra={
                         "request_id": request_id,
                         "logical_model": request.model,
-                        "attempts": len(providers)
-                    }
+                        "attempts": len(providers),
+                    },
                 )
 
                 raise ProviderUnavailableError(
                     "All configured LLM providers failed"
                 ) from last_error
 
-        # Overall gateway deadline exceeded
         except TimeoutError as error:
 
             logger.error(
@@ -325,10 +407,9 @@ class LLMService:
                     "logical_model": request.model,
                     "error_type": "GatewayTimeout",
                     "latency_ms": round(
-                        self.gateway_timeout * 1000,
-                        2
-                    )
-                }
+                        self.gateway_timeout * 1000, 2
+                    ),
+                },
             )
 
             raise ProviderTimeoutError(

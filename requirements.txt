@@ -9,3 +9,4 @@ httpx
 redis
 sqlalchemy[asyncio]
 asyncpg
+prometheus-client

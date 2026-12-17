@@ -4,23 +4,25 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.database_models import BudgetPeriodDB
+from app.models.database_models import (
+    BudgetPeriodDB,
+    UsageRecordDB,
+)
 
 from app.core.exceptions import (
     BudgetExceededError,
-    BudgetNotFoundError
+    BudgetNotFoundError,
 )
-
-from app.models.database_models import UsageRecordDB
-from sqlalchemy.exc import IntegrityError
-
-
 
 
 class BudgetService:
 
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    # --------------------------------------------------
+    # Reserve a positive monetary amount
+    # --------------------------------------------------
 
     async def reserve(
         self,
@@ -67,9 +69,12 @@ class BudgetService:
         await self.session.flush()
 
         return available - amount
-    
-    
-        
+
+    # --------------------------------------------------
+    # Create a request-level reservation
+    # Supports positive and zero-cost reservations
+    # --------------------------------------------------
+
     async def reserve_request(
         self,
         request_id: str,
@@ -77,6 +82,12 @@ class BudgetService:
         amount: Decimal,
         period_start: date
     ) -> Decimal:
+
+        # Validate reservation amount
+        if not amount.is_finite() or amount < 0:
+            raise ValueError(
+                "Reservation amount must be finite and non-negative"
+            )
 
         # Check for an existing request reservation
         result = await self.session.execute(
@@ -92,14 +103,43 @@ class BudgetService:
                 f"Reservation already exists for request: {request_id}"
             )
 
-        # Reserve the amount using the existing row-locking logic
-        remaining = await self.reserve(
-            team_id=team_id,
-            amount=amount,
-            period_start=period_start
-        )
+        # Positive-cost reservation
+        if amount > 0:
 
-        # Create a request-level reservation record
+            remaining = await self.reserve(
+                team_id=team_id,
+                amount=amount,
+                period_start=period_start
+            )
+
+        # Zero-cost reservation
+        else:
+
+            # Lock the original monthly budget row
+            result = await self.session.execute(
+                select(BudgetPeriodDB)
+                .where(
+                    BudgetPeriodDB.team_id == team_id,
+                    BudgetPeriodDB.period_start == period_start
+                )
+                .with_for_update()
+            )
+
+            budget = result.scalar_one_or_none()
+
+            if budget is None:
+                raise BudgetNotFoundError(
+                    f"No budget period found for team: {team_id}"
+                )
+
+            # No monetary reservation is required
+            remaining = (
+                budget.budget_usd
+                - budget.spent_usd
+                - budget.reserved_usd
+            )
+
+        # Create request-level reservation record
         reservation = UsageRecordDB(
             request_id=request_id,
             team_id=team_id,
@@ -118,42 +158,55 @@ class BudgetService:
         await self.session.flush()
 
         return remaining
-    
-    
+
+    # --------------------------------------------------
+    # Finalize a successful request
+    # --------------------------------------------------
+
     async def finalize_request(
-    self,
-    request_id: str,
-    actual_cost: Decimal,
-    provider: str,
-    model: str,
-    input_tokens: int,
-    output_tokens: int
-) -> None:
+        self,
+        request_id: str,
+        actual_cost: Decimal,
+        provider: str,
+        model: str,
+        input_tokens: int,
+        output_tokens: int
+    ) -> None:
 
         if not actual_cost.is_finite() or actual_cost < 0:
-            raise ValueError("Actual cost must be finite and non-negative")
+            raise ValueError(
+                "Actual cost must be finite and non-negative"
+            )
 
         if input_tokens < 0 or output_tokens < 0:
-            raise ValueError("Token counts cannot be negative")
+            raise ValueError(
+                "Token counts cannot be negative"
+            )
 
-        # Lock request record to prevent duplicate finalization
+        # Lock request record
         result = await self.session.execute(
             select(UsageRecordDB)
-            .where(UsageRecordDB.request_id == request_id)
+            .where(
+                UsageRecordDB.request_id == request_id
+            )
             .with_for_update()
         )
 
         reservation = result.scalar_one_or_none()
 
         if reservation is None:
-            raise ValueError(f"Reservation not found: {request_id}")
+            raise ValueError(
+                f"Reservation not found: {request_id}"
+            )
 
+        # Idempotent finalization
         if reservation.status == "finalized":
-            return  # Already finalized, no duplicate charge
+            return
 
         if reservation.status != "reserved":
             raise ValueError(
-                f"Cannot finalize reservation with status: {reservation.status}"
+                f"Cannot finalize reservation with status: "
+                f"{reservation.status}"
             )
 
         # Lock original monthly budget
@@ -175,13 +228,17 @@ class BudgetService:
 
         reserved_amount = reservation.reserved_amount_usd
 
-        # Prevent inconsistent aggregate budget values
+        # Verify aggregate reservation consistency
         if budget.reserved_usd < reserved_amount:
-            raise ValueError("Budget reservation balance is inconsistent")
+            raise ValueError(
+                "Budget reservation balance is inconsistent"
+            )
 
+        # Convert reserved funds into actual spending
         budget.reserved_usd -= reserved_amount
         budget.spent_usd += actual_cost
 
+        # Update the existing usage record
         reservation.provider = provider
         reservation.model = model
         reservation.input_tokens = input_tokens
@@ -190,19 +247,22 @@ class BudgetService:
         reservation.status = "finalized"
 
         await self.session.flush()
-        
-        
-        
-        
-    async def release_request(
-    self,
-    request_id: str
-) -> None:
 
-        # Lock request to prevent concurrent release/finalization
+    # --------------------------------------------------
+    # Release an unused reservation
+    # --------------------------------------------------
+
+    async def release_request(
+        self,
+        request_id: str
+    ) -> None:
+
+        # Lock request record
         result = await self.session.execute(
             select(UsageRecordDB)
-            .where(UsageRecordDB.request_id == request_id)
+            .where(
+                UsageRecordDB.request_id == request_id
+            )
             .with_for_update()
         )
 
@@ -219,10 +279,11 @@ class BudgetService:
 
         if reservation.status != "reserved":
             raise ValueError(
-                f"Cannot release reservation with status: {reservation.status}"
+                f"Cannot release reservation with status: "
+                f"{reservation.status}"
             )
 
-        # Lock original budget period
+        # Lock original monthly budget
         result = await self.session.execute(
             select(BudgetPeriodDB)
             .where(
@@ -246,7 +307,7 @@ class BudgetService:
                 "Budget reservation balance is inconsistent"
             )
 
-        # Return reserved funds
+        # Release reserved funds
         budget.reserved_usd -= reserved_amount
 
         reservation.status = "released"

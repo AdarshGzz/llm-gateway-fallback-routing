@@ -719,7 +719,20 @@ async def verify_lifecycle_state(
         )
 
         budget = result.scalar_one()
-
+        
+        # 
+        if budget.reserved_usd != expected_reserved:
+            print(
+                "RESERVATION MISMATCH:",
+                "expected=", repr(expected_reserved),
+                "actual=", repr(budget.reserved_usd),
+                "difference=", repr(
+                    budget.reserved_usd - expected_reserved
+                ),
+            )
+        # 
+        
+        
         assert budget.reserved_usd == expected_reserved
         assert budget.spent_usd == expected_spent
 
@@ -1113,6 +1126,122 @@ async def test_cross_month_finalization():
 
     finally:
         await cleanup_lifecycle_test_team(team_id)
+        
+        
+        
+# --------------------------------------------------
+# Test 21: Zero-cost reservation lifecycle
+# --------------------------------------------------
+
+async def test_zero_cost_reservation():
+
+    team_id = f"test_zero_{uuid.uuid4().hex[:12]}"
+    request_id = f"zero-request-{uuid.uuid4()}"
+    period_start = date(2026, 12, 1)
+
+    await create_lifecycle_test_team(
+        team_id,
+        period_start
+    )
+
+    try:
+        # Create zero-cost reservation
+        await create_test_reservation(
+            team_id=team_id,
+            request_id=request_id,
+            period_start=period_start,
+            amount=Decimal("0.00000000"),
+        )
+
+        # Verify reservation created without monetary deduction
+        await verify_lifecycle_state(
+            team_id,
+            request_id,
+            period_start,
+            "reserved",
+            Decimal("0.00000000"),
+            Decimal("0.00000000"),
+        )
+
+        # Finalize with zero actual cost
+        await finalize_test_request(
+            request_id,
+            Decimal("0.00000000"),
+        )
+
+        # Verify completed usage without spending
+        await verify_lifecycle_state(
+            team_id,
+            request_id,
+            period_start,
+            "finalized",
+            Decimal("0.00000000"),
+            Decimal("0.00000000"),
+        )
+
+        print("Test 21: Zero-cost reservation lifecycle: PASS")
+
+    finally:
+        await cleanup_lifecycle_test_team(team_id)
+        
+        
+# --------------------------------------------------
+# Test 22: Small decimal reservation reconciliation
+# --------------------------------------------------
+
+async def test_small_decimal_reservation():
+
+    team_id = f"test_decimal_{uuid.uuid4().hex[:12]}"
+    request_id = f"decimal-request-{uuid.uuid4()}"
+    period_start = date(2026, 12, 1)
+
+    reservation_amount = Decimal("0.00018225")
+    actual_cost = Decimal("0.00001350")
+
+    await create_lifecycle_test_team(
+        team_id,
+        period_start
+    )
+
+    try:
+        # Reserve small monetary amount
+        await create_test_reservation(
+            team_id=team_id,
+            request_id=request_id,
+            period_start=period_start,
+            amount=reservation_amount,
+        )
+
+        # Verify persisted reservation before finalization
+        await verify_lifecycle_state(
+            team_id,
+            request_id,
+            period_start,
+            "reserved",
+            reservation_amount,
+            Decimal("0.00000000"),
+        )
+
+        # Finalize using actual cost
+        await finalize_test_request(
+            request_id,
+            actual_cost,
+        )
+
+        # Verify reconciliation
+        await verify_lifecycle_state(
+            team_id,
+            request_id,
+            period_start,
+            "finalized",
+            Decimal("0.00000000"),
+            actual_cost,
+        )
+
+        print("Test 22: Small decimal reconciliation: PASS")
+
+    finally:
+        await cleanup_lifecycle_test_team(team_id)
 
 # --------------------------------------------------
 # Run all tests
@@ -1141,8 +1270,10 @@ async def main():
         await test_release_after_finalization()
         await test_actual_cost_exceeds_reservation()
         await test_cross_month_finalization()
+        await test_zero_cost_reservation()
+        await test_small_decimal_reservation()
 
-        print("\nAll 20 budget lifecycle checks passed!")
+        print("\nAll 22 budget lifecycle checks passed!")
 
     finally:
         await engine.dispose()
