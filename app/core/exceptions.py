@@ -49,3 +49,18 @@ class ProviderPermissionError(ProviderError):
 class RateLimiterUnavailableError(Exception):
     """Raised when Redis rate limiting is unavailable."""
     pass
+
+
+class BudgetError(Exception):
+    """Base exception for budget-related errors."""
+    pass
+
+
+class BudgetExceededError(BudgetError):
+    """Raised when a team has insufficient available budget."""
+    pass
+
+
+class BudgetNotFoundError(BudgetError):
+    """Raised when a team has no budget period configured."""
+    pass

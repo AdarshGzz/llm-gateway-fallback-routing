@@ -94,8 +94,25 @@ class UsageRecordDB(Base):
     )
 
     estimated_cost_usd: Mapped[Decimal] = mapped_column(
-        Numeric(12, 6),
+        Numeric(18, 8),
         nullable=False
+    )
+    
+    reserved_amount_usd: Mapped[Decimal] = mapped_column(
+    Numeric(18, 8),
+    nullable=False,
+    default=Decimal("0")
+    )
+    
+    period_start: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="reserved"
     )
 
     created_at: Mapped[datetime] = mapped_column(
@@ -117,6 +134,14 @@ class UsageRecordDB(Base):
             "estimated_cost_usd >= 0",
             name="ck_usage_cost"
         ),
+        CheckConstraint(
+            "reserved_amount_usd >= 0",
+            name="ck_usage_reserved_amount"
+        ),
+        CheckConstraint(
+            "status IN ('reserved', 'finalized', 'released')",
+            name="ck_usage_status"
+        )
     )
     
     
