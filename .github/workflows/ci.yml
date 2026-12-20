@@ -2,23 +2,30 @@ name: LLM Gateway CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+
   pull_request:
-    branches: [main]
+    branches:
+      - main
 
 jobs:
   test-and-build:
+    name: Test and Build LLM Gateway
     runs-on: ubuntu-latest
 
     services:
       postgres:
         image: postgres:17-alpine
+
         env:
           POSTGRES_USER: gateway
           POSTGRES_PASSWORD: gateway_ci_password
           POSTGRES_DB: llm_gateway
+
         ports:
           - 5432:5432
+
         options: >-
           --health-cmd "pg_isready -U gateway -d llm_gateway"
           --health-interval 5s
@@ -27,8 +34,10 @@ jobs:
 
       redis:
         image: redis:7-alpine
+
         ports:
           - 6379:6379
+
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 5s
@@ -47,11 +56,22 @@ jobs:
       RETRY_BASE_DELAY: "0.2"
       RETRY_MAX_DELAY: "2.0"
 
+      CIRCUIT_FAILURE_THRESHOLD: "5"
+      CIRCUIT_RECOVERY_TIMEOUT: "30"
+
       OLLAMA_ENABLED: "false"
 
     steps:
+      # ---------------------------------------------
+      # Step 1: Checkout repository
+      # ---------------------------------------------
+
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      # ---------------------------------------------
+      # Step 2: Set up Python
+      # ---------------------------------------------
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -59,96 +79,210 @@ jobs:
           python-version: "3.14"
           cache: pip
 
+      # ---------------------------------------------
+      # Step 3: Install dependencies
+      # ---------------------------------------------
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
+      # ---------------------------------------------
+      # Step 4: Verify services
+      # ---------------------------------------------
+
+      - name: Verify PostgreSQL and Redis
+        run: |
+          python -c "import asyncio; import redis.asyncio as redis; asyncio.run(redis.from_url('redis://localhost:6379/0').ping()); print('Redis ready')"
+          python -m tests.test_database_connection
+
+      # ---------------------------------------------
+      # Step 5: Initialize PostgreSQL
+      # ---------------------------------------------
+
       - name: Create database tables
-        run: python -m scripts.create_tables
+        run: |
+          python -m scripts.create_tables
 
       - name: Seed teams
-        run: python -m scripts.seed_teams
+        run: |
+          python -m scripts.seed_teams
+
+      - name: Seed current budget periods
+        run: |
+          python -m scripts.seed_budget_periods
+
+      # ---------------------------------------------
+      # Step 6: Initialize fixed test budget period
+      # ---------------------------------------------
 
       - name: Initialize fixed budget test period
-      run: |
-        python -c "
-        import asyncio
-        from datetime import date
-        from decimal import Decimal
-        from sqlalchemy import select
-        from app.core.database import AsyncSessionLocal, engine
-        from app.models.database_models import TeamDB, BudgetPeriodDB
+        run: |
+          python - <<'PY'
+          import asyncio
 
-        async def main():
-            try:
-                async with AsyncSessionLocal() as session:
-                    async with session.begin():
-                        teams = (
-                            await session.execute(select(TeamDB))
-                        ).scalars().all()
+          from datetime import date
+          from decimal import Decimal
 
-                        for team in teams:
-                            existing = (
-                                await session.execute(
-                                    select(BudgetPeriodDB).where(
-                                        BudgetPeriodDB.team_id == team.id,
-                                        BudgetPeriodDB.period_start == date(2026, 12, 1)
-                                    )
-                                )
-                            ).scalar_one_or_none()
+          from sqlalchemy import select
 
-                            if existing is None:
-                                session.add(
-                                    BudgetPeriodDB(
-                                        team_id=team.id,
-                                        period_start=date(2026, 12, 1),
-                                        budget_usd=team.monthly_budget_usd,
-                                        spent_usd=Decimal('0'),
-                                        reserved_usd=Decimal('0')
-                                    )
-                                )
-            finally:
-                await engine.dispose()
+          from app.core.database import AsyncSessionLocal, engine
 
-        asyncio.run(main())
-        "
+          from app.models.database_models import (
+              TeamDB,
+              BudgetPeriodDB,
+          )
 
-      - name: Seed budget periods
-        run: python -m scripts.seed_budget_periods
 
-      - name: Run gateway tests
+          async def main():
+
+              test_period = date(2026, 12, 1)
+
+              try:
+                  async with AsyncSessionLocal() as session:
+
+                      async with session.begin():
+
+                          result = await session.execute(
+                              select(TeamDB)
+                          )
+
+                          teams = result.scalars().all()
+
+                          for team in teams:
+
+                              result = await session.execute(
+                                  select(BudgetPeriodDB).where(
+                                      BudgetPeriodDB.team_id == team.id,
+                                      BudgetPeriodDB.period_start == test_period,
+                                  )
+                              )
+
+                              existing = result.scalar_one_or_none()
+
+                              if existing is not None:
+                                  continue
+
+                              session.add(
+                                  BudgetPeriodDB(
+                                      team_id=team.id,
+                                      period_start=test_period,
+                                      budget_usd=team.monthly_budget_usd,
+                                      spent_usd=Decimal("0.00000000"),
+                                      reserved_usd=Decimal("0.00000000"),
+                                  )
+                              )
+
+                  print("Fixed budget test period initialized")
+
+              finally:
+                  await engine.dispose()
+
+
+          asyncio.run(main())
+          PY
+
+      # ---------------------------------------------
+      # Step 7: Authentication tests
+      # ---------------------------------------------
+
+      - name: Run authentication tests
+        run: |
+          set -e
+          python -m tests.test_auth
+
+      # ---------------------------------------------
+      # Step 8: Provider tests
+      # ---------------------------------------------
+
+      - name: Run provider tests
         run: |
           set -e
 
-          python -m tests.test_auth
+          python -m tests.test_openai_provider
+          python -m tests.test_openai_errors
+
+          python -m tests.test_anthropic_provider
+          python -m tests.test_anthropic_errors
+
+          python -m tests.test_ollama_provider
+          python -m tests.test_ollama_errors
+
+      # ---------------------------------------------
+      # Step 9: Retry and fallback tests
+      # ---------------------------------------------
+
+      - name: Run routing and retry tests
+        run: |
+          set -e
+
           python -m tests.test_retry
           python -m tests.test_fallback
-          python -m tests.test_circuit_breaker
-          python -m tests.test_circuit_concurrency
-          python -m tests.test_circuit_integration
+
           python -m tests.test_gateway_deadline
           python -m tests.test_gateway_http_timeout
 
+      # ---------------------------------------------
+      # Step 10: Circuit breaker tests
+      # ---------------------------------------------
+
+      - name: Run circuit breaker tests
+        run: |
+          set -e
+
+          python -m tests.test_circuit_breaker
+          python -m tests.test_circuit_concurrency
+          python -m tests.test_circuit_integration
+
+      # ---------------------------------------------
+      # Step 11: Redis tests
+      # ---------------------------------------------
+
+      - name: Run Redis and rate limiter tests
+        run: |
+          set -e
+
+          python -m tests.test_redis_connection
           python -m tests.test_rate_limiter
           python -m tests.test_rate_limit_http
-          python -m tests.test_redis_connection
-          python -m tests.test_database_connection
+
+      # ---------------------------------------------
+      # Step 12: PostgreSQL and budget tests
+      # ---------------------------------------------
+
+      - name: Run budget and usage tests
+        run: |
+          set -e
 
           python -m tests.test_usage_service
           python -m tests.test_cost_calculator
+
           python -m tests.test_budget_service
           python -m tests.test_budget_reservation_calculator
           python -m tests.test_budget_api_integration
 
+      # ---------------------------------------------
+      # Step 13: Health service tests
+      # ---------------------------------------------
+
+      - name: Run health service tests
+        run: |
+          set -e
           python -m tests.test_health_service
 
-          python -m tests.test_openai_provider
-          python -m tests.test_openai_errors
-          python -m tests.test_anthropic_provider
-          python -m tests.test_anthropic_errors
-          python -m tests.test_ollama_provider
-          python -m tests.test_ollama_errors
+      # ---------------------------------------------
+      # Step 14: Build Docker image
+      # ---------------------------------------------
 
       - name: Build Docker image
-        run: docker build -t llm-gateway:ci .
+        run: |
+          docker build -t llm-gateway:ci .
+
+      # ---------------------------------------------
+      # Step 15: CI completion
+      # ---------------------------------------------
+
+      - name: CI completed
+        run: |
+          echo "LLM Gateway CI completed successfully"
