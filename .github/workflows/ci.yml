@@ -250,6 +250,38 @@ jobs:
       # ---------------------------------------------
       # Step 12: PostgreSQL and budget tests
       # ---------------------------------------------
+      - name: Verify CI budget fixtures
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date
+          from sqlalchemy import select
+
+          from app.core.database import AsyncSessionLocal, engine
+          from app.models.database_models import BudgetPeriodDB
+
+          async def main():
+              try:
+                  async with AsyncSessionLocal() as session:
+                      result = await session.execute(
+                          select(BudgetPeriodDB).where(
+                              BudgetPeriodDB.period_start == date(2026, 12, 1)
+                          )
+                      )
+
+                      for budget in result.scalars():
+                          print(
+                              budget.team_id,
+                              budget.period_start,
+                              budget.budget_usd,
+                              budget.spent_usd,
+                              budget.reserved_usd,
+                          )
+              finally:
+                  await engine.dispose()
+
+          asyncio.run(main())
+          PY
 
       - name: Run budget and usage tests
         run: |
