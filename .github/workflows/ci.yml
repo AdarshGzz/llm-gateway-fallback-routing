@@ -1,0 +1,154 @@
+name: LLM Gateway CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: gateway
+          POSTGRES_PASSWORD: gateway_ci_password
+          POSTGRES_DB: llm_gateway
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gateway -d llm_gateway"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://gateway:gateway_ci_password@localhost:5432/llm_gateway
+      REDIS_URL: redis://localhost:6379/0
+
+      TEAM_ALPHA_API_KEY: ci-team-alpha-key
+      TEAM_BETA_API_KEY: ci-team-beta-key
+
+      GATEWAY_TIMEOUT: "30"
+      MAX_RETRIES: "2"
+      RETRY_BASE_DELAY: "0.2"
+      RETRY_MAX_DELAY: "2.0"
+
+      OLLAMA_ENABLED: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Create database tables
+        run: python -m scripts.create_tables
+
+      - name: Seed teams
+        run: python -m scripts.seed_teams
+
+      - name: Initialize fixed budget test period
+      run: |
+        python -c "
+        import asyncio
+        from datetime import date
+        from decimal import Decimal
+        from sqlalchemy import select
+        from app.core.database import AsyncSessionLocal, engine
+        from app.models.database_models import TeamDB, BudgetPeriodDB
+
+        async def main():
+            try:
+                async with AsyncSessionLocal() as session:
+                    async with session.begin():
+                        teams = (
+                            await session.execute(select(TeamDB))
+                        ).scalars().all()
+
+                        for team in teams:
+                            existing = (
+                                await session.execute(
+                                    select(BudgetPeriodDB).where(
+                                        BudgetPeriodDB.team_id == team.id,
+                                        BudgetPeriodDB.period_start == date(2026, 12, 1)
+                                    )
+                                )
+                            ).scalar_one_or_none()
+
+                            if existing is None:
+                                session.add(
+                                    BudgetPeriodDB(
+                                        team_id=team.id,
+                                        period_start=date(2026, 12, 1),
+                                        budget_usd=team.monthly_budget_usd,
+                                        spent_usd=Decimal('0'),
+                                        reserved_usd=Decimal('0')
+                                    )
+                                )
+            finally:
+                await engine.dispose()
+
+        asyncio.run(main())
+        "
+
+      - name: Seed budget periods
+        run: python -m scripts.seed_budget_periods
+
+      - name: Run gateway tests
+        run: |
+          set -e
+
+          python -m tests.test_auth
+          python -m tests.test_retry
+          python -m tests.test_fallback
+          python -m tests.test_circuit_breaker
+          python -m tests.test_circuit_concurrency
+          python -m tests.test_circuit_integration
+          python -m tests.test_gateway_deadline
+          python -m tests.test_gateway_http_timeout
+
+          python -m tests.test_rate_limiter
+          python -m tests.test_rate_limit_http
+          python -m tests.test_redis_connection
+          python -m tests.test_database_connection
+
+          python -m tests.test_usage_service
+          python -m tests.test_cost_calculator
+          python -m tests.test_budget_service
+          python -m tests.test_budget_reservation_calculator
+          python -m tests.test_budget_api_integration
+
+          python -m tests.test_health_service
+
+          python -m tests.test_openai_provider
+          python -m tests.test_openai_errors
+          python -m tests.test_anthropic_provider
+          python -m tests.test_anthropic_errors
+          python -m tests.test_ollama_provider
+          python -m tests.test_ollama_errors
+
+      - name: Build Docker image
+        run: docker build -t llm-gateway:ci .
