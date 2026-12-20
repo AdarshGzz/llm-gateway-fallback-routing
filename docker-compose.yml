@@ -27,6 +27,36 @@ services:
       timeout: 3s
       retries: 5
 
+  gateway:
+    image: llm-gateway:dev
+    container_name: llm-gateway-api
+    restart: unless-stopped
+
+    ports:
+      - "127.0.0.1:8000:8000"
+
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      DATABASE_URL: postgresql+asyncpg://gateway:${POSTGRES_PASSWORD}@postgres:5432/llm_gateway
+
+      TEAM_ALPHA_API_KEY: ${TEAM_ALPHA_API_KEY}
+      TEAM_BETA_API_KEY: ${TEAM_BETA_API_KEY}
+
+      GATEWAY_TIMEOUT: ${GATEWAY_TIMEOUT:-30}
+      MAX_RETRIES: ${MAX_RETRIES:-2}
+      RETRY_BASE_DELAY: ${RETRY_BASE_DELAY:-0.2}
+      RETRY_MAX_DELAY: ${RETRY_MAX_DELAY:-2.0}
+
+      OLLAMA_ENABLED: ${OLLAMA_ENABLED:-false}
+
+    depends_on:
+      redis:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
+
 volumes:
   redis_data:
   postgres_data:
+  gateway:
